@@ -20,7 +20,7 @@ RUNTIME_ROOT="$(cd "$RUNTIME_ROOT" && pwd)"
 HYBRIS_BUILD="$WORK_ROOT/hybris"
 LINKER_BUILD="$WORK_ROOT/hybris-linker"
 
-for tool in gcc g++ python3 make sha256sum; do
+for tool in gcc g++ python3 make cmake sha256sum objdump; do
   command -v "$tool" >/dev/null 2>&1 || { echo "missing required tool: $tool" >&2; exit 2; }
 done
 
@@ -43,7 +43,7 @@ text = text.replace('ROOT="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"',
                     f'ROOT="{shared_tp}/libhybris-win"')
 text = text.replace('BUILD="/tmp/hybris-x86_64-build"', f'BUILD="{hybris_build}"')
 text = text.replace('/tmp/hybris-linker', linker_build)
-text = text.replace('g++ -shared -fPIC -o ', "g++ -shared -fPIC -Wl,-rpath,'$ORIGIN' -o ")
+text = text.replace('g++ -shared -fPIC -o ', "g++ -shared -fPIC -static-libstdc++ -static-libgcc -Wl,-rpath,'$ORIGIN' -o ")
 # Windows-only branches retain MSYS2-looking fallback strings, but they are not
 # executed by this Linux build.  Runtime environment variables explicitly select
 # the caller-owned linker directory for the Linux smoke either way.
@@ -143,34 +143,30 @@ for name in \
     -c "$SRC_ROOT/third_party/adam-drm/$name" -o "$obj"
   objects+=("$obj")
 done
-${CXX:-c++} -shared -Wl,-rpath,'$ORIGIN' -o "$RUNTIME_ROOT/libdrm_client.so" "${objects[@]}" \
+CXX_COMPAT_FLAGS=(-static-libstdc++ -static-libgcc)
+${CXX:-c++} -shared "${CXX_COMPAT_FLAGS[@]}" -Wl,-rpath,'$ORIGIN' -o "$RUNTIME_ROOT/libdrm_client.so" "${objects[@]}" \
   "${DOBBY_LIBS[@]}" -lpthread -ldl -lm
 
-# Build the JSON-lines native helper used for probe/session/decrypt milestones.
 mkdir -p "$WORK_ROOT/helper"
 ${CC:-cc} -O2 -c "$SHARED_TP/cJSON.c" -o "$WORK_ROOT/helper/cjson.o"
-${CXX:-c++} -O2 -std=c++17 -Wl,-rpath,'$ORIGIN' \
+${CXX:-c++} -O2 -std=c++17 "${CXX_COMPAT_FLAGS[@]}" -Wl,-rpath,'$ORIGIN' \
   "$SRC_ROOT/native/x64/native_helper.cpp" "$WORK_ROOT/helper/cjson.o" \
   -ldl -lpthread -o "$RUNTIME_ROOT/native-helper"
-${CXX:-c++} -O2 -std=c++17 -I"$SRC_ROOT" -Wl,-rpath,'$ORIGIN' \
+${CXX:-c++} -O2 -std=c++17 -I"$SRC_ROOT" "${CXX_COMPAT_FLAGS[@]}" -Wl,-rpath,'$ORIGIN' \
   "$SRC_ROOT/key_capture_harness.cpp" -ldl -lpthread \
   -o "$RUNTIME_ROOT/key-capture-harness"
-${CXX:-c++} -O2 -std=c++17 -Wl,-rpath,'$ORIGIN' \
+${CXX:-c++} -O2 -std=c++17 "${CXX_COMPAT_FLAGS[@]}" -Wl,-rpath,'$ORIGIN' \
   "$SRC_ROOT/m3u8_url_harness.cpp" -ldl -lpthread \
   -o "$RUNTIME_ROOT/m3u8-url-harness"
-${CXX:-c++} -O2 -std=c++17 -I"$SRC_ROOT" -I"$SHARED_TP" -Wl,-rpath,'$ORIGIN' \
+${CXX:-c++} -O2 -std=c++17 -I"$SRC_ROOT" -I"$SHARED_TP" "${CXX_COMPAT_FLAGS[@]}" -Wl,-rpath,'$ORIGIN' \
   "$SRC_ROOT/native_lite_server.cpp" "$SRC_ROOT/native_apple_api.cpp" \
   "$WORK_ROOT/helper/cjson.o" -ldl -lpthread \
   -o "$RUNTIME_ROOT/native-lite-server"
 
-# Guest-side bionic synchronization fixture: an ordinary ELF shared object with
-# undefined pthread_* symbols (no DT_NEEDED on a libc, like an Android library),
-# loaded through the Android linker by guest-sync-fixture-harness.  It exercises
-# the all-zero bionic static initializers that libhybris translates lazily.
 "$CC" -shared -fPIC -nostdlib -fno-stack-protector -O2 -Wl,--hash-style=both \
   -o "$RUNTIME_ROOT/rootfs/system/lib64/libguest_sync_fixture.so" \
   "$SRC_ROOT/fixtures/guest_sync_fixture.c"
-${CXX:-c++} -O2 -std=c++17 -Wl,-rpath,'$ORIGIN' "$SRC_ROOT/guest_sync_fixture_harness.cpp" \
+${CXX:-c++} -O2 -std=c++17 "${CXX_COMPAT_FLAGS[@]}" -Wl,-rpath,'$ORIGIN' "$SRC_ROOT/guest_sync_fixture_harness.cpp" \
   -ldl -lpthread -o "$RUNTIME_ROOT/guest-sync-fixture-harness"
 
 # Host unit tests for shared headers (no Apple account or session required).
@@ -199,6 +195,33 @@ ${CXX:-c++} -O2 -std=c++17 -I"$SRC_ROOT" -I"$SHARED_TP" \
   "$WORK_ROOT/helper/cjson.o" -ldl -lpthread \
   -o "$WORK_ROOT/tls-curl-probe"
 python3 "$SRC_ROOT/tls_curl_live_test.py" "$WORK_ROOT/tls-curl-probe" "$SHARED_TP/certs/cacert.pem"
+
+MAX_GLIBC_VERSION="${MAX_GLIBC_VERSION:-2.31}"
+if [ -n "$MAX_GLIBC_VERSION" ] && [ "$MAX_GLIBC_VERSION" != "0" ]; then
+  python3 - "$MAX_GLIBC_VERSION" \
+    "$RUNTIME_ROOT/libhybris-core.so" \
+    "$RUNTIME_ROOT/hybris-linker/q.so" \
+    "$RUNTIME_ROOT/libdrm_client.so" \
+    "$RUNTIME_ROOT/native-helper" \
+    "$RUNTIME_ROOT/key-capture-harness" \
+    "$RUNTIME_ROOT/m3u8-url-harness" \
+    "$RUNTIME_ROOT/native-lite-server" \
+    "$RUNTIME_ROOT/guest-sync-fixture-harness" <<'PY'
+import re, subprocess, sys
+
+max_ver = tuple(int(x) for x in sys.argv[1].split("."))
+bad = []
+for path in sys.argv[2:]:
+    out = subprocess.check_output(["objdump", "-p", path], text=True, stderr=subprocess.STDOUT)
+    vers = sorted(set(re.findall(r"\bGLIBC_(\d+(?:\.\d+)+)\b", out)), key=lambda v: tuple(int(x) for x in v.split(".")))
+    too_new = [v for v in vers if tuple(int(x) for x in v.split(".")) > max_ver]
+    if too_new:
+        bad.append(f"{path}: {','.join('GLIBC_' + v for v in too_new)}")
+if bad:
+    sys.stderr.write(f"GLIBC version exceeds {sys.argv[1]}:\n" + "\n".join(bad) + "\n")
+    sys.exit(1)
+PY
+fi
 
 echo "[build] complete"
 ls -l "$RUNTIME_ROOT/libhybris-core.so" \
