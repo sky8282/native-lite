@@ -43,7 +43,7 @@ text = text.replace('ROOT="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"',
                     f'ROOT="{shared_tp}/libhybris-win"')
 text = text.replace('BUILD="/tmp/hybris-x86_64-build"', f'BUILD="{hybris_build}"')
 text = text.replace('/tmp/hybris-linker', linker_build)
-text = text.replace('g++ -shared -fPIC -o ', "g++ -shared -fPIC -static-libstdc++ -static-libgcc -Wl,-rpath,'$ORIGIN' -o ")
+text = text.replace('g++ -shared -fPIC -o ', f"g++ -shared -fPIC -static-libstdc++ -static-libgcc -Wl,-rpath,'$ORIGIN' \"{work_root}/strl_compat.o\" -o ")
 # Windows-only branches retain MSYS2-looking fallback strings, but they are not
 # executed by this Linux build.  Runtime environment variables explicitly select
 # the caller-owned linker directory for the Linux smoke either way.
@@ -67,6 +67,36 @@ done
   -Wl,--version-script="$SRC_ROOT/third_party/adam-drm/stubs/libdl.map" \
   "$SRC_ROOT/third_party/adam-drm/stubs/empty_stub.c" \
   -o "$RUNTIME_ROOT/rootfs/system/lib64/libdl.so"
+
+cat <<'EOF' > "$WORK_ROOT/strl_compat.c"
+#include <stddef.h>
+
+__attribute__((weak))
+size_t strlcpy(char *dst, const char *src, size_t size) {
+  size_t len = 0;
+  while (src[len] != '\0') len++;
+  if (size > 0) {
+    size_t copy = len >= size ? size - 1 : len;
+    for (size_t i = 0; i < copy; i++) dst[i] = src[i];
+    dst[copy] = '\0';
+  }
+  return len;
+}
+
+__attribute__((weak))
+size_t strlcat(char *dst, const char *src, size_t size) {
+  size_t dlen = 0;
+  while (dlen < size && dst[dlen] != '\0') dlen++;
+  size_t slen = 0;
+  while (src[slen] != '\0') slen++;
+  if (dlen == size) return size + slen;
+  size_t copy = slen >= size - dlen ? size - dlen - 1 : slen;
+  for (size_t i = 0; i < copy; i++) dst[dlen + i] = src[i];
+  dst[dlen + copy] = '\0';
+  return dlen + slen;
+}
+EOF
+"$CC" -O2 -fPIC -c "$WORK_ROOT/strl_compat.c" -o "$WORK_ROOT/strl_compat.o"
 
 # Build q.so and libhybris-core.so.  A successful smoke of Android libm proves
 # ELF loading, relocation and a trivial function call, but not Apple-library
