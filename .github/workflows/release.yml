@@ -77,8 +77,18 @@ jobs:
     needs: plan
     if: needs.plan.outputs.should_build == 'true'
     runs-on: ubuntu-24.04
+    container:
+      image: debian/eol:bullseye
     timeout-minutes: 25
     steps:
+      - name: Install build dependencies
+        run: |
+          set -euo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get -o Acquire::Check-Valid-Until=false update
+          apt-get install -y --no-install-recommends \
+            build-essential cmake git python3 zip unzip curl ca-certificates libcurl4
+
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
