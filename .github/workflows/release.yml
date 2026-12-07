@@ -79,6 +79,9 @@ jobs:
     runs-on: ubuntu-24.04
     container:
       image: debian/eol:bullseye
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 25
     steps:
       - name: Install build dependencies
