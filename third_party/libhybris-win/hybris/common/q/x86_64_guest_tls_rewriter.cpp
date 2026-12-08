@@ -447,30 +447,36 @@ bool patch_site(Byte* site, const Access& access, size_t module_id) {
   bool absolute_jump = false;
   bool reused_page = false;
   for (StubPage& page : g_stub_pages) {
-    const int64_t page_delta = reinterpret_cast<uintptr_t>(page.base) -
-                               (reinterpret_cast<uintptr_t>(site) + 5);
-    if (page_delta >= INT32_MIN && page_delta <= INT32_MAX &&
-        page.used + code.size() <= page_size) {
-      stub = page.base + page.used;
+    if (page.used + code.size() > page_size) continue;
+    Byte* candidate = page.base + page.used;
+    const int64_t stub_delta =
+        static_cast<int64_t>(reinterpret_cast<uintptr_t>(candidate)) -
+        static_cast<int64_t>(reinterpret_cast<uintptr_t>(site) + 5);
+    if (stub_delta >= INT32_MIN && stub_delta <= INT32_MAX) {
+      stub = candidate;
       page.used += (code.size() + 15) & ~static_cast<size_t>(15);
       reused_page = true;
       break;
     }
   }
-  // A five-byte near jump keeps the original instruction footprint intact.
-  // Windows does not guarantee that an unconstrained allocation is within
-  // 2GB of an ELF image, so probe allocation-granularity-aligned hints around
-  // the patch site before giving up.
-  if (stub == nullptr) for (uintptr_t distance = 0; distance <= 0x7fff0000ULL && stub == nullptr;
+  if (stub == nullptr) for (uintptr_t distance = 0; distance <= 0x7ffe0000ULL && stub == nullptr;
        distance += 0x1000000ULL) {
     const uintptr_t hints[] = {site_page + distance, site_page >= distance
         ? site_page - distance : 0};
     for (uintptr_t hint_value : hints) {
       if (hint_value == 0) continue;
-      stub = static_cast<Byte*>(VirtualAlloc(reinterpret_cast<void*>(hint_value), page_size,
-                                              MEM_RESERVE | MEM_COMMIT,
-                                              PAGE_EXECUTE_READWRITE));
-      if (stub != nullptr) break;
+      Byte* candidate = static_cast<Byte*>(VirtualAlloc(reinterpret_cast<void*>(hint_value), page_size,
+                                                        MEM_RESERVE | MEM_COMMIT,
+                                                        PAGE_EXECUTE_READWRITE));
+      if (candidate == nullptr) continue;
+      const int64_t candidate_delta =
+          static_cast<int64_t>(reinterpret_cast<uintptr_t>(candidate)) -
+          static_cast<int64_t>(reinterpret_cast<uintptr_t>(site) + 5);
+      if (candidate_delta >= INT32_MIN && candidate_delta <= INT32_MAX) {
+        stub = candidate;
+        break;
+      }
+      VirtualFree(candidate, 0, MEM_RELEASE);
     }
   }
   if (stub == nullptr) {
